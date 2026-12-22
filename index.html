@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pegboard Holder Maker</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d4a3c'/%3E%3Cg fill='%23ffc400'%3E%3Ccircle cx='5' cy='5' r='1.6'/%3E%3Ccircle cx='11' cy='5' r='1.6'/%3E%3Ccircle cx='5' cy='11' r='1.6'/%3E%3Ccircle cx='11' cy='11' r='1.6'/%3E%3C/g%3E%3C/svg%3E">
+</head>
+<body>
+<header>
+  <h1>Pegboard Holder Maker</h1>
+  <nav id="steps" aria-label="Steps">
+    <button data-go="photo">Photo</button>
+    <button data-go="scale">Scale</button>
+    <button data-go="trace">Trace</button>
+    <button data-go="design">Design</button>
+  </nav>
+  <div class="file">
+    <div id="units" class="seg" role="group" aria-label="Show measurements in"><button data-unit="mm">mm</button><button data-unit="in">in</button></div>
+    <button id="open" class="quiet">Open</button>
+    <button id="save" class="quiet" disabled>Save</button>
+  </div>
+</header>
+<input id="file" type="file" accept="image/*,.json" hidden>
+<main id="main" data-step="photo">
+  <section class="stage">
+    <div id="drop">
+      <div class="dropbox">
+        <h2>Start with a photo of your tool</h2>
+        <p>Lay it flat on a plain, contrasting surface with a ruler or a bank card next to it.</p>
+        <div class="row"><button id="pick" class="primary">Choose photo</button><button id="sample">Try the sample</button></div>
+        <p class="small">Or drop or paste an image here. It never leaves your computer.</p>
+      </div>
+    </div>
+    <canvas id="photo" aria-label="Photo of the tool"></canvas>
+    <div id="zoom" class="float"><button data-zoom="1.3" aria-label="Zoom in">+</button><button data-zoom="0.77" aria-label="Zoom out">−</button><button id="fit">Fit</button></div>
+    <div id="design">
+      <div class="pane"><svg id="wall" aria-label="Front view of the holder"></svg><span class="tag">Front view. Drag the yellow lines.</span></div>
+      <div class="pane"><canvas id="three" aria-label="3D preview"></canvas>
+        <div class="float left"><button id="ghost" aria-pressed="true">Hide tool</button></div>
+        <div class="float seg" role="group" aria-label="3D view"><button data-view="wall" class="on">On the wall</button><button data-view="bed">On the print bed</button></div>
+      </div>
+    </div>
+    <div id="toast" role="status"></div>
+  </section>
+  <aside>
+    <div data-panel="photo">
+      <h2>Taking a good photo</h2>
+      <ul>
+        <li>Hold the camera straight above the tool, not at an angle.</li>
+        <li>Step back and zoom in. Close-up shots stretch the edges.</li>
+        <li>Put the ruler at about the same height as the widest part of the tool.</li>
+        <li>Avoid hard shadows.</li>
+      </ul>
+    </div>
+    <div data-panel="scale">
+      <h2>Set the scale</h2>
+      <p>Drag a line along something you know the length of, then enter that length. Longer lines are more accurate.</p>
+      <label class="big">Length of the line
+        <span class="join"><input id="len" type="text" autocomplete="off" placeholder="e.g. 100"><select id="unit" aria-label="Unit"><option value="1">mm</option><option value="10">cm</option><option value="25.4">in</option></select></span>
+      </label>
+      <p class="small">Common sizes</p>
+      <div class="chips" id="known"></div>
+      <p id="scaleInfo" class="info"></p>
+      <div class="row"><button id="redoLine">Redraw line</button><button class="primary" data-go="trace">Next: trace</button></div>
+    </div>
+    <div data-panel="trace">
+      <h2>Trace the tool</h2>
+      <div class="seg wide" role="group" aria-label="Tracing tool">
+        <button data-mode="box">Auto</button><button data-mode="draw">Draw</button><button data-mode="edit">Adjust</button>
+      </div>
+      <p id="modeHelp"></p>
+      <div id="autoOpts">
+        <label>Sensitivity<input id="sens" type="range" min="0" max="1" step="0.02" value="0.5"></label>
+        <label>Ignore shadows<input id="shadow" type="range" min="0" max="1" step="0.02" value="0.3"></label>
+        <button id="auto">Trace whole photo</button>
+      </div>
+      <div class="row"><button id="undo">Undo</button><button id="delPt">Delete point</button><button id="clear">Clear</button></div>
+      <p id="traceInfo" class="info"></p>
+      <div class="row"><button class="primary" data-go="design">Next: design</button></div>
+    </div>
+    <div data-panel="design">
+      <div id="fields"></div>
+      <div class="export">
+        <ul id="warn"></ul>
+        <p id="stats" class="info"></p>
+        <button id="stl" class="primary">Download STL</button>
+      </div>
+    </div>
+  </aside>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
