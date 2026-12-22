@@ -1,4 +1,4 @@
-# Pegboard Holder Maker
+# Pegboard Maker
 
 Photo of a tool in, printable pegboard holder (3MF or STL) out. Runs entirely in the browser; photos are never uploaded.
 
@@ -40,6 +40,7 @@ Hooks and loops can be repeated as a rack and can carry a raised label. They pri
 ## Develop
 - `npm test` checks the geometry, peg fit, output files, photo straightening and auto-trace
 - `npm run build` type-checks and writes `dist/index.html`
+- Pushing to `main` tests, builds and publishes to GitHub Pages (`.github/workflows/pages.yml`). Once per repository, set Settings > Pages > Source to **GitHub Actions**
 
 | File | Job |
 | --- | --- |
