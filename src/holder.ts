@@ -4,8 +4,10 @@
  */
 import type { CrossSection, Manifold, ManifoldToplevel } from 'manifold-3d';
 import { bounds, ccw, clamp, edgeDist, extentAt, gapsAt, inside, selfIntersects, type Box2, type Pt } from './geometry';
-import { hookInserts, hookPath, isSlot, pegRadius, plateAbove, studPath, type Board } from './pegs';
-import { mergeMeshes, type TriMesh } from './stl';
+import { makeKit } from './kit';
+import { makePegs, plateFor, TENON_LOW } from './mount';
+import { hookInserts, pegRadius, plateAbove, type Board } from './pegs';
+import { bedAngle, mergeMeshes, meshSize, type Part, type TriMesh } from './stl';
 import { sizes } from './units';
 
 export type Style = 'hooks' | 'loop' | 'sleeve' | 'cradle' | 'tray';
@@ -56,6 +58,8 @@ export interface Params {
   magnets: number;
   magnetDia: number;
   magnetDepth: number;
+  /** Printable width, depth and height. Leave out to skip the check. */
+  bed?: [number, number, number];
 }
 
 export interface Holder {
@@ -64,6 +68,8 @@ export interface Holder {
   pegs: TriMesh;
   /** Laid out on the print bed, z = 0 at the bottom. */
   print: TriMesh;
+  /** The same, piece by piece. */
+  parts: Part[];
   printSize: [number, number, number];
   volumeCm3: number;
   /** 2D outlines for the design view. */
@@ -86,21 +92,7 @@ const STEP = 0.4; // slope step under the lips, about two print layers
 let armCache: { key: string; arm: Manifold } | null = null;
 
 export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Holder {
-  const { CrossSection, Manifold } = wasm;
-  const arena: { delete(): void }[] = [];
-  const k = <T extends { delete(): void }>(o: T): T => (arena.push(o), o);
-  const rect = (b: Box2) => k(k(CrossSection.square([b.x1 - b.x0, b.y1 - b.y0])).translate(b.x0, b.y0));
-  const rounded = (b: Box2, r: number) => {
-    const q = Math.min(r, (b.x1 - b.x0) / 2 - 0.1, (b.y1 - b.y0) / 2 - 0.1);
-    return k(rect({ x0: b.x0 + q, y0: b.y0 + q, x1: b.x1 - q, y1: b.y1 - q }).offset(q, 'Round', 2, 48));
-  };
-  const slab = (c: CrossSection, z0: number, z1: number) => k(k(c.extrude(z1 - z0)).translate(0, 0, z0));
-  const mesh = (m: Manifold): TriMesh => {
-    const g = m.getMesh(), n = g.numProp, count = g.vertProperties.length / n;
-    const positions = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) for (let j = 0; j < 3; j++) positions[i * 3 + j] = g.vertProperties[i * n + j]!;
-    return { positions, indices: new Uint32Array(g.triVerts) };
-  };
+  const kit = makeKit(wasm), { CrossSection, Manifold, k, rect, rounded, slab, mesh } = kit;
 
   try {
     const warnings: string[] = [];
@@ -108,8 +100,7 @@ export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Ho
     const tool2 = k(new CrossSection(ccw(toolIn)));
     const tb = bounds(toolIn);
     const b = p.board, r = pegRadius(b), withPegs = p.mount !== 'flat';
-    const plateT = p.mount === 'separate' ? Math.max(p.plate, 4) : p.plate;
-    const tenonLow = 8;
+    const plateT = plateFor(p.plate, p.mount === 'separate'), tenonLow = TENON_LOW;
     if (withPegs && !hookInserts(b)) warnings.push('With these hole sizes the hooks cannot be tilted into the board. Check the hole size and board thickness.');
 
     let hookStep = 0;
@@ -192,8 +183,12 @@ export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Ho
       const layers: Manifold[] = [slab(plate2, 0, plateT), slab(walls2, plateT, zWall)];
       let front: CrossSection | null = null;
       if (open) {
-        // Round off the rim.
-        for (let i = 1; i <= 3; i++) layers.push(slab(k(walls2.offset(-[0.15, 0.4, 0.85][i - 1]!, 'Round', 2, 16)), zWall + (i - 1) * 0.3, zWall + i * 0.3));
+        // Round off the rim, less so on thin walls: 0.8 mm has to remain at the top.
+        const soft = clamp((p.wall - 0.8) / 1.7, 0, 1);
+        for (let i = 1; i <= 3; i++) {
+          const ring = k(walls2.offset(-[0.15, 0.4, 0.85][i - 1]! * soft, 'Round', 2, 16));
+          if (!ring.isEmpty()) layers.push(slab(ring, zWall + (i - 1) * 0.3, zWall + i * 0.3));
+        }
       } else {
         const steps = Math.max(1, Math.round(p.lip / STEP));
         // Sloped underside: each step reaches a little further in, so no support is needed.
@@ -417,7 +412,7 @@ export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Ho
       const zc = plateT + halfT + c;
       const sec = (s: { lo: number; hi: number }, d: number): Pt[] => {
         const hw = Math.max(1, (s.hi - s.lo) / 2 + c) + d, hd = round ? hw : p.toolThickness / 2 + c + d;
-        return roundRect((s.lo + s.hi) / 2, zc, hw, hd, round ? hw : Math.min(hw, 2.5 + d)); // square tools must still fit the corners
+        return roundRect((s.lo + s.hi) / 2, zc, hw, hd, round ? hw : Math.min(hw, Math.min(2.5, 3.4 * c) + d)); // square tools must still fit the corners, however small the gap
       };
       const last = spans[spans.length - 1]!, first = spans[0]!;
 
@@ -438,7 +433,8 @@ export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Ho
         for (let i = 0; i <= 5; i++) { const a = (i * Math.PI) / 10; add(y1 - e + e * Math.sin(a), last, e * Math.cos(a) - e); }
         return loft(list);
       };
-      const shell = outer(0);
+      // A wall thicker than the plate would otherwise bulge out behind it, into the board.
+      const shell = k(outer(0).trimByPlane([0, 0, 1], plateT - 1));
       const cuts: Manifold[] = [];
       const mouth = Math.min(1.5, w * 0.45);
       const low: [number, Pt[]] = [floor ? start : y0 - 1, sec(first, 0)];
@@ -487,10 +483,10 @@ export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Ho
           warnings.push('Too short for a separate grip and cup, so this is one tube. Drag the line higher.');
         }
       }
-      const ring = k(k(Manifold.union(one)).subtract(k(Manifold.union(cuts))));
+      const cut = k(Manifold.union(cuts)), ring = k(k(Manifold.union(one)).subtract(cut));
       const all = copies.map((dx) => k(ring.translate(dx, 0, 0)));
       // The cavity also clears the plate, so nothing pokes into the tool.
-      const gone = k(Manifold.union(copies.map((dx) => k(k(Manifold.union(cuts)).translate(dx, 0, 0)))));
+      const gone = k(Manifold.union(copies.map((dx) => k(cut.translate(dx, 0, 0)))));
       const back = k(k(plateSolid(box)).subtract(k(gone.trimByPlane([0, 0, 1], plateT - 0.01))));
       const parts = [back, ...all];
       if (onPlate) {
@@ -517,44 +513,18 @@ export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Ho
       };
     }
 
-    // Pegs. Press-in ones have flat sides so they print lying down, along the strong direction.
-    const sockD = plateT - 1, side = 0.8 * r;
-    const tube = (path: Pt[]): Manifold => {
-      const parts: Manifold[] = [];
-      for (let i = 1; i < path.length; i++) {
-        const ends = [path[i - 1]!, path[i]!].map(([z, y]) => k(k(Manifold.sphere(r, 24)).translate(0, y, z)));
-        parts.push(k(Manifold.hull(ends)));
-      }
-      return k(Manifold.union(parts));
-    };
-    const box = (x0: number, x1: number, ya: number, yb: number, z0: number, z1: number) =>
-      k(k(Manifold.cube([x1 - x0, yb - ya, z1 - z0])).translate(x0, ya, z0));
-    const tenonTop = r - 0.4;
-    const makePeg = (path: Pt[]): Manifold => {
-      const inner: Pt[] = [[p.mount === 'fused' ? 1 : 0.5, 0], ...path.slice(1)];
-      let m = tube(inner);
-      if (p.mount === 'separate') {
-        m = k(m.trimByPlane([0, 0, -1], 0)); // nothing round inside the socket
-        m = k(m.add(box(-r, r, -tenonLow, tenonTop, 0, sockD - 0.2)));
-        m = k(k(m.trimByPlane([1, 0, 0], -side)).trimByPlane([-1, 0, 0], -side));
-      } else {
-        m = k(m.trimByPlane([0, 0, -1], -Math.min(1, plateT / 2)));
-      }
-      return m;
-    };
+    const pegs = withPegs ? makePegs(kit, b, plateT, p.mount === 'separate') : null;
     const spots: Pt[] = [];
     const placed: Manifold[] = [], loose: Manifold[] = [];
-    if (withPegs) {
-      const hook = makePeg(hookPath(b)), stud = isSlot(b) ? hook : makePeg(studPath(b));
+    if (pegs) {
       rows.forEach((y, ri) => cols.forEach((x) => {
-        const peg = ri === 0 ? hook : stud;
+        const peg = ri === 0 ? pegs.hook : pegs.stud;
         spots.push([x, y]);
         placed.push(k(peg.translate(x, y, 0)));
         loose.push(peg);
       }));
       if (p.mount === 'separate') {
-        const f = p.pegFit;
-        for (const [x, y] of spots) body = k(body.subtract(box(x - side - f, x + side + f, y - tenonLow - f, y + tenonTop + f, -1, sockD)));
+        body = k(body.subtract(k(Manifold.union(spots.map((at) => pegs.socket(at, p.pegFit))))));
       } else {
         body = k(Manifold.union([body, ...placed]));
       }
@@ -577,7 +547,7 @@ export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Ho
             if (!inside(at, toolIn)) continue;
             const room = Math.min(edgeDist(at, toolIn), 2 * R);
             if (room < R + 0.3) continue;
-            if (p.mount === 'separate' && spots.some((s) => Math.abs(s[0] - x) < side + R + 1 && y > s[1] - tenonLow - R - 1 && y < s[1] + tenonTop + R + 1)) continue;
+            if (pegs && p.mount === 'separate' && spots.some((s) => Math.abs(s[0] - x) < pegs.side + R + 1 && y > s[1] - tenonLow - R - 1 && y < s[1] + pegs.top + R + 1)) continue;
             free.push({ at, room });
           }
         }
@@ -607,27 +577,32 @@ export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Ho
     // Print layout.
     const bed = k(upright ? body.rotate(90, 0, 0) : body);
     const bb = bed.boundingBox();
-    const out: TriMesh[] = [mesh(k(bed.translate(-bb.min[0], -bb.min[1], -bb.min[2])))];
-    if (p.mount === 'separate') {
+    const parts: Part[] = [{ name: 'Holder', mesh: mesh(k(bed.translate(-bb.min[0], -bb.min[1], -bb.min[2]))) }];
+    if (pegs && p.mount === 'separate') {
       let x = 0, row = 0;
       const y = -6, width = Math.max(60, bb.max[0] - bb.min[0]);
       for (const peg of loose) {
-        const lay = k(peg.rotate(0, 90, 0)), lb = lay.boundingBox();
+        const lay = pegs.lying(peg), lb = lay.boundingBox();
         const w = lb.max[0] - lb.min[0], h = lb.max[1] - lb.min[1];
         if (x > 0 && x + w > width) { x = 0; row++; }
-        out.push(mesh(k(lay.translate(x - lb.min[0], y - row * 22 - h - lb.min[1], -lb.min[2]))));
+        parts.push({ name: peg === pegs.hook ? 'Hook' : 'Peg', mesh: mesh(k(lay.translate(x - lb.min[0], y - row * 22 - h - lb.min[1], -lb.min[2]))) });
         x += w + 5;
       }
     }
-    const print = mergeMeshes(out);
-    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-    print.positions.forEach((v, i) => { lo[i % 3] = Math.min(lo[i % 3]!, v); hi[i % 3] = Math.max(hi[i % 3]!, v); });
+    const print = mergeMeshes(parts.map((q) => q.mesh));
+    if (p.bed) {
+      const angle = bedAngle(print, p.bed), alone = angle === null && parts.length > 1 ? bedAngle(parts[0]!.mesh, p.bed) : null;
+      const size = sizes(meshSize(parts[0]!.mesh).map((v) => Math.ceil(v)));
+      if (angle) warnings.push(`This fits your printer only when turned about ${angle}° on the bed.`);
+      else if (angle === null && alone !== null) warnings.push('The holder and its pegs do not fit on the bed together. Print the pegs separately: the 3MF file has them as their own objects.');
+      else if (angle === null) warnings.push(`Too big for your printer: the holder is ${size}. Make it smaller, or change the bed size under Printer.`);
+    }
 
     return {
       body: mesh(body),
       pegs: mergeMeshes(p.mount === 'separate' ? placed.map(mesh) : []),
-      print,
-      printSize: [hi[0]! - lo[0]!, hi[1]! - lo[1]!, hi[2]! - lo[2]!],
+      print, parts,
+      printSize: meshSize(print),
       volumeCm3: (body.volume() + (p.mount === 'separate' ? loose.reduce((s, m) => s + m.volume(), 0) : 0)) / 1000,
       view: {
         ...out3.view, pegs: spots, magnets,
@@ -639,7 +614,7 @@ export function buildHolder(wasm: ManifoldToplevel, toolIn: Pt[], p: Params): Ho
       warnings,
     };
   } finally {
-    for (const o of new Set(arena)) o.delete();
+    kit.free();
   }
 }
 

@@ -1,3 +1,8 @@
+import type { Pt } from './geometry';
+
+/** Where the ruler's 0 and 150 mm marks are in the sample. */
+export const SAMPLE_RULER: [Pt, Pt] = [[250, 800], [250 + 660 * Math.cos(0.02), 800 + 660 * Math.sin(0.02)]];
+
 /** Draws a fake bench photo (hammer plus a 150 mm ruler) so the app can be tried without a camera. */
 export function samplePhoto(): HTMLCanvasElement {
   const c = document.createElement('canvas');

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Holder, Params } from './holder';
 import type { TriMesh } from './stl';
 import { boardHoles } from './wall';
@@ -40,7 +41,7 @@ export class Preview {
     this.group.clear();
     this.group.rotation.x = this.view === 'bed' ? -Math.PI / 2 : 0;
     if (this.view === 'bed') {
-      this.group.add(this.solid(h.print, 0xf2b705), this.grid(h));
+      this.group.add(this.solid(h.print, 0xf2b705), this.bed(h, p.bed ?? [220, 220, 250]));
     } else {
       this.group.add(this.solid(h.body, 0xf2b705));
       if (h.pegs.indices.length) this.group.add(this.solid(h.pegs, 0xe2571e));
@@ -60,19 +61,27 @@ export class Preview {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
     g.setIndex(new THREE.BufferAttribute(m.indices, 1));
-    const flat = g.toNonIndexed(); // crisp edges
+    const shaded = toCreasedNormals(g, 0.45); // smooth curves, crisp edges
     g.dispose();
-    flat.computeVertexNormals();
-    return new THREE.Mesh(flat, new THREE.MeshStandardMaterial({ color, roughness: 0.65 }));
+    return new THREE.Mesh(shaded, new THREE.MeshStandardMaterial({ color, roughness: 0.65 }));
   }
 
-  private grid(h: Holder): THREE.GridHelper {
-    const s = Math.ceil((Math.max(...h.printSize) + 40) / 20) * 20;
-    const grid = new THREE.GridHelper(s, s / 10, 0x7d8d84, 0xb4beb7);
+  /** The printer's bed at its real size, with a line every 10 mm. */
+  private bed(h: Holder, [w, d]: [number, number, number]): THREE.LineSegments {
     const c = new THREE.Box3().setFromArray(h.print.positions).getCenter(new THREE.Vector3());
-    grid.rotation.x = Math.PI / 2;
-    grid.position.set(c.x, c.y, -0.05);
-    return grid;
+    const x0 = c.x - w / 2, y0 = c.y - d / 2, pts: number[] = [], colors: number[] = [];
+    const line = (v: number[], edge: boolean) => {
+      pts.push(...v);
+      const k = new THREE.Color(edge ? 0x4d5f55 : 0xb4beb7);
+      colors.push(...k.toArray(), ...k.toArray());
+    };
+    for (let x = 0; x < w; x += 10) line([x0 + x, y0, -0.05, x0 + x, y0 + d, -0.05], x === 0);
+    for (let y = 0; y < d; y += 10) line([x0, y0 + y, -0.05, x0 + w, y0 + y, -0.05], y === 0);
+    line([x0 + w, y0, -0.05, x0 + w, y0 + d, -0.05], true); line([x0, y0 + d, -0.05, x0 + w, y0 + d, -0.05], true);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true }));
   }
 
   private board(h: Holder, p: Params): THREE.Mesh {

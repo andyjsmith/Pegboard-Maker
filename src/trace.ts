@@ -1,45 +1,6 @@
-/** Finds the tool in a photo: models the (possibly unevenly lit) background, then outlines what differs from it. */
-import { simplifyRing, signedArea, type Pt } from './geometry';
-
-export interface TraceOptions {
-  /** 0..1, higher picks up fainter parts of the tool. */
-  sensitivity: number;
-  /** 0..1, higher ignores darker shadows. */
-  shadow: number;
-}
-export interface Pixels { data: Uint8ClampedArray; width: number; height: number }
-
-function toLab(px: Pixels): Float32Array {
-  const lin = new Float32Array(256);
-  for (let i = 0; i < 256; i++) { const c = i / 255; lin[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }
-  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
-  const n = px.width * px.height, out = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) {
-    const r = lin[px.data[i * 4]!]!, g = lin[px.data[i * 4 + 1]!]!, b = lin[px.data[i * 4 + 2]!]!;
-    const x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505), y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
-    const z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089);
-    out[i * 3] = 116 * y - 16; out[i * 3 + 1] = 500 * (x - y); out[i * 3 + 2] = 200 * (y - z);
-  }
-  return out;
-}
-
-function solve(A: number[][], b: number[]): number[] {
-  const n = b.length, M = A.map((r, i) => [...r, b[i]!]);
-  for (let c = 0; c < n; c++) {
-    let p = c;
-    for (let r = c + 1; r < n; r++) if (Math.abs(M[r]![c]!) > Math.abs(M[p]![c]!)) p = r;
-    [M[c], M[p]] = [M[p]!, M[c]!];
-    const d = M[c]![c]! || 1e-9;
-    for (let r = 0; r < n; r++) {
-      if (r === c) continue;
-      const q = M[r]![c]! / d;
-      for (let j = c; j <= n; j++) M[r]![j]! -= q * M[c]![j]!;
-    }
-  }
-  return M.map((r, i) => r[n]! / (r[i]! || 1e-9));
-}
-
-const basis = (u: number, v: number): number[] => [1, u, v, u * u, u * v, v * v];
+/** Turns a lasso or a brush stroke on the photo into an outline of the tool. */
+import { bounds, clamp, segDist, signedArea, simplifyRing, type Pt } from './geometry';
+import { BACK, segment, TOOL, UNKNOWN, type Pixels, type SegmentOptions } from './segment';
 
 function boxBlur(src: Float32Array, w: number, h: number, r: number): Float32Array {
   const tmp = new Float32Array(src.length), out = new Float32Array(src.length), n = 2 * r + 1;
@@ -56,113 +17,71 @@ function boxBlur(src: Float32Array, w: number, h: number, r: number): Float32Arr
   return out;
 }
 
-/** Returns the outline in the coordinates of `px`, or null when nothing stands out. */
-export function autoTrace(px: Pixels, opt: TraceOptions): Pt[] | null {
-  const { width: w, height: h } = px, n = w * h;
-  if (w < 16 || h < 16) return null;
-  const lab = toLab(px);
-
-  // Background: a smooth surface per channel, fitted to the frame's edge and robust to things crossing it.
-  const m = Math.max(2, Math.round(Math.min(w, h) * 0.04));
-  const ring: number[] = [];
-  const stride = Math.max(1, Math.floor((2 * (w + h) * m) / 5000));
-  let c = 0;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    if ((x < m || y < m || x >= w - m || y >= h - m) && c++ % stride === 0) ring.push(y * w + x);
-  }
-  const uv = (i: number): number[] => basis((i % w) / w - 0.5, Math.floor(i / w) / h - 0.5);
-  const B = ring.map(uv);
-  const med = [0, 1, 2].map((ch) => ring.map((i) => lab[i * 3 + ch]!).sort((a, b) => a - b)[ring.length >> 1]!);
-  let weight = ring.map((i) => 1 / (1 + (Math.hypot(...[0, 1, 2].map((ch) => lab[i * 3 + ch]! - med[ch]!)) / 12) ** 4));
-  let coef: number[][] = [];
-  let sigma = 1;
-  for (let it = 0; it < 6; it++) {
-    coef = [0, 1, 2].map((ch) => {
-      const A = Array.from({ length: 6 }, (_, i) => Array.from({ length: 6 }, (_, j) => (i === j ? 1e-3 : 0)));
-      const b = new Array<number>(6).fill(0);
-      B.forEach((q, s) => {
-        for (let i = 0; i < 6; i++) {
-          b[i]! += weight[s]! * q[i]! * lab[ring[s]! * 3 + ch]!;
-          for (let j = 0; j < 6; j++) A[i]![j]! += weight[s]! * q[i]! * q[j]!;
-        }
-      });
-      return solve(A, b);
-    });
-    const res = ring.map((i, s) => Math.hypot(...coef.map((k, ch) => lab[i * 3 + ch]! - k.reduce((a, v, j) => a + v * B[s]![j]!, 0))));
-    sigma = Math.max(0.8, [...res].sort((a, b) => a - b)[res.length >> 1]!);
-    weight = res.map((r) => 1 / (1 + (r / (3 * sigma)) ** 4));
-  }
-
-  // Distance from the background. Plain darkening without a colour change counts as shadow up to a limit.
-  let d: Float32Array = new Float32Array(n);
-  const slack = opt.shadow * 40;
-  for (let i = 0; i < n; i++) {
-    const q = uv(i);
-    const e = coef.map((k, ch) => lab[i * 3 + ch]! - k.reduce((a, v, j) => a + v * q[j]!, 0));
-    const dL = e[0]! < 0 ? Math.min(0, e[0]! + slack) : e[0]!;
-    d[i] = Math.min(60, Math.hypot(dL, e[1]! * 1.3, e[2]! * 1.3));
-  }
-  d = boxBlur(d, w, h, 1);
-
-  // Otsu's threshold, nudged by the sensitivity slider and kept above the background's own texture.
-  const hist = new Float64Array(121);
-  for (const v of d) hist[Math.round(v * 2)]!++;
-  let sumAll = 0;
-  hist.forEach((v, i) => { sumAll += v * i; });
-  let wB = 0, sB = 0, bestVar = -1, th = 10;
-  for (let i = 0; i < 121; i++) {
-    wB += hist[i]!; sB += hist[i]! * i;
-    if (!wB || wB === n) continue;
-    const v = wB * (n - wB) * (sB / wB - (sumAll - sB) / (n - wB)) ** 2;
-    if (v > bestVar) { bestVar = v; th = i / 2; }
-  }
-  th = Math.max(Math.min(th, 22) * 2 ** (1 - 2 * opt.sensitivity), sigma * 1.5, 2.5);
-
-  // Close small gaps, then drop specks.
-  let mask: Float32Array = Float32Array.from(d, (v) => (v > th ? 1 : 0));
-  const R = Math.max(1, Math.round(Math.max(w, h) / 250)), full = (2 * R + 1) ** 2;
-  const dilate = (a: Float32Array, r: number) => boxBlur(a, w, h, r).map((v) => (v > 0.5 / full ? 1 : 0));
-  const erode = (a: Float32Array, r: number) => boxBlur(a, w, h, r).map((v) => (v > 1 - 0.5 / full ? 1 : 0));
-  mask = erode(dilate(mask, R), R);
-  mask = dilate(erode(mask, 1), 1); // small radius, so that pointed tips survive
-
-  // Keep the biggest blob and fill its holes.
-  const flood = (seed: number, want: number, label: Int32Array, id: number): number => {
-    const st = [seed]; label[seed] = id; let size = 0;
-    while (st.length) {
-      const i = st.pop()!; size++;
-      const x = i % w;
-      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
-        if (j >= 0 && j < n && !label[j] && mask[j] === want) { label[j] = id; st.push(j); }
-      }
+/** Marks every pixel whose centre is inside the ring. */
+export function fillRing(ring: readonly Pt[], w: number, h: number): Uint8Array {
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const xs: number[] = [], Y = y + 0.5;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i]!, b = ring[(i + 1) % ring.length]!;
+      if (a[1] > Y !== b[1] > Y) xs.push(a[0] + ((Y - a[1]) / (b[1] - a[1])) * (b[0] - a[0]));
     }
-    return size;
-  };
-  const lbl = new Int32Array(n);
-  let id = 0, best = 0, bestId = 0;
-  for (let i = 0; i < n; i++) if (mask[i] && !lbl[i]) { const s = flood(i, 1, lbl, ++id); if (s > best) { best = s; bestId = id; } }
-  if (best < n * 0.002 || best > n * 0.97) return null;
-  // Pad by one pixel so that the outline always closes.
-  const W = w + 2, H = h + 2;
-  let padded: Float32Array = new Float32Array(W * H);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) padded[(y + 1) * W + x + 1] = lbl[y * w + x] === bestId ? 1 : 0;
-  const outside = new Uint8Array(W * H), st = [0];
-  outside[0] = 1;
-  while (st.length) {
-    const i = st.pop()!, x = i % W;
-    for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) {
-      if (j >= 0 && j < W * H && !outside[j] && !padded[j]) { outside[j] = 1; st.push(j); }
-    }
+    xs.sort((p, q) => p - q);
+    for (let i = 0; i + 1 < xs.length; i += 2) out.fill(1, y * w + clamp(Math.ceil(xs[i]! - 0.5), 0, w), y * w + clamp(Math.ceil(xs[i + 1]! - 0.5), 0, w));
   }
-  padded = Float32Array.from(outside, (o) => (o ? 0 : 1));
-  const field = boxBlur(padded, W, H, 1);
-  for (let x = 0; x < W; x++) field[x] = field[(H - 1) * W + x] = 0;
-  for (let y = 0; y < H; y++) field[y * W] = field[y * W + W - 1] = 0;
+  return out;
+}
+/** Calls `f` for every pixel within `r` of the stroke. */
+function along(stroke: readonly Pt[], r: number, w: number, h: number, f: (i: number) => void): void {
+  for (let s = 0; s < stroke.length; s++) {
+    const a = stroke[s]!, b = stroke[Math.min(s + 1, stroke.length - 1)]!;
+    for (let y = Math.max(0, Math.floor(Math.min(a[1], b[1]) - r)); y <= Math.min(h - 1, Math.max(a[1], b[1]) + r); y++)
+      for (let x = Math.max(0, Math.floor(Math.min(a[0], b[0]) - r)); x <= Math.min(w - 1, Math.max(a[0], b[0]) + r); x++)
+        if (segDist([x + 0.5, y + 0.5], a, b) <= r) f(y * w + x);
+  }
+}
 
-  const loop = isoLoops(field, W, H).reduce<Pt[] | null>((a, l) => (!a || Math.abs(signedArea(l)) > Math.abs(signedArea(a)) ? l : a), null);
-  if (!loop) return null;
-  // Padding shifts by 1; pixel centres sit at +0.5.
-  return simplifyRing(loop.map(([x, y]): Pt => [x - 0.5, y - 0.5]), Math.max(0.7, Math.max(w, h) / 900));
+/** Outline of the largest connected part, holes filled. */
+export function outlineOf(mask: Uint8Array, w: number, h: number): Pt[] | null {
+  // Pad by two pixels so that the outline always closes.
+  const W = w + 4, H = h + 4;
+  let f: Float32Array = new Float32Array(W * H);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) f[(y + 2) * W + x + 2] = mask[y * w + x]!;
+  f = boxBlur(f, W, H, 1);
+  const loop = isoLoops(f, W, H).reduce<Pt[] | null>((a, l) => (!a || Math.abs(signedArea(l)) > Math.abs(signedArea(a)) ? l : a), null);
+  if (!loop || Math.abs(signedArea(loop)) < 60) return null;
+  // Pixel centres sit at +0.5.
+  return simplifyRing(loop.map(([x, y]): Pt => [x - 1.5, y - 1.5]), Math.max(0.7, Math.max(w, h) / 1200));
+}
+
+/** Finds the tool inside a rough line drawn around it. Everything outside the line is background. */
+export function traceLasso(px: Pixels, lasso: readonly Pt[], opt: SegmentOptions): Pt[] | null {
+  const { width: w, height: h } = px, known = fillRing(lasso, w, h).map((v) => (v ? UNKNOWN : BACK));
+  const mask = segment(px, known, opt), ring = mask && outlineOf(mask, w, h);
+  return ring && Math.abs(signedArea(ring)) > 0.01 * Math.abs(signedArea([...lasso])) ? ring : null;
+}
+
+/**
+ * Adds what lies under a brush stroke to the outline, or takes it away, and lets the change run on to the
+ * nearest edge in the photo. Nothing further than a few brush widths away changes.
+ */
+export function touchUp(px: Pixels, outline: readonly Pt[], stroke: readonly Pt[], radius: number, add: boolean, opt: SegmentOptions): Pt[] | null {
+  const { width: w, height: h } = px, now = fillRing(outline, w, h), known = now.slice(), from = add ? BACK : TOOL, to = add ? TOOL : BACK;
+  along(stroke, radius * 2.2, w, h, (i) => { if (now[i] === from) known[i] = UNKNOWN; });
+  along(stroke, radius, w, h, (i) => { known[i] = now[i] = to; });
+  return outlineOf(segment(px, known, opt, now) ?? now, w, h);
+}
+
+export type TraceJob = { px: Pixels; opt: SegmentOptions } & ({ kind: 'lasso'; lasso: Pt[] } | { kind: 'brush'; outline: Pt[]; stroke: Pt[]; radius: number; add: boolean });
+export const runTrace = (j: TraceJob): Pt[] | null =>
+  (j.kind === 'lasso' ? traceLasso(j.px, j.lasso, j.opt) : touchUp(j.px, j.outline, j.stroke, j.radius, j.add, j.opt));
+
+/** The part of the photo to look at: the given points with some surroundings, to learn the background from. */
+export function traceArea(points: readonly Pt[], w: number, h: number): { x: number; y: number; w: number; h: number; k: number } {
+  const b = bounds(points), m = Math.max(16, 0.06 * Math.max(b.x1 - b.x0, b.y1 - b.y0));
+  const x = Math.max(0, Math.floor(b.x0 - m)), y = Math.max(0, Math.floor(b.y0 - m));
+  const W = Math.min(w, Math.ceil(b.x1 + m)) - x, H = Math.min(h, Math.ceil(b.y1 + m)) - y;
+  return { x, y, w: W, h: H, k: Math.min(1, 1400 / Math.max(W, H)) };
 }
 
 /** Marching squares at 0.5. Holes run the other way round than outlines. */

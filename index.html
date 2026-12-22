@@ -29,14 +29,16 @@
         <h2>Start with a photo of your tool</h2>
         <p>Lay it flat on a plain, contrasting surface with a ruler or a bank card next to it.</p>
         <div class="row"><button id="pick" class="primary">Choose photo</button><button id="sample">Try the sample</button></div>
+        <button id="resume" hidden></button>
         <p class="small">Or drop or paste an image here. It never leaves your computer.</p>
       </div>
     </div>
     <canvas id="photo" aria-label="Photo of the tool"></canvas>
     <div id="zoom" class="float"><button data-zoom="1.3" aria-label="Zoom in">+</button><button data-zoom="0.77" aria-label="Zoom out">−</button><button id="fit">Fit</button></div>
     <div id="design">
-      <div class="pane"><svg id="wall" aria-label="Front view of the holder"></svg><span class="tag">Front view. Drag the yellow lines.</span></div>
+      <div class="pane"><svg id="wall" aria-label="Front view of the holder"></svg><span class="tag">Front view. Drag the yellow lines, or use the arrow keys.</span></div>
       <div class="pane"><canvas id="three" aria-label="3D preview"></canvas>
+        <span id="busy" class="tag top" hidden>Updating…</span>
         <div class="float left"><button id="ghost" aria-pressed="true">Hide tool</button></div>
         <div class="float seg" role="group" aria-label="3D view"><button data-view="wall" class="on">On the wall</button><button data-view="bed">On the print bed</button></div>
       </div>
@@ -55,28 +57,47 @@
     </div>
     <div data-panel="scale">
       <h2>Set the scale</h2>
-      <p>Drag a line along something you know the length of, then enter that length. Longer lines are more accurate.</p>
-      <label class="big">Length of the line
-        <span class="join"><input id="len" type="text" autocomplete="off" placeholder="e.g. 100"><select id="unit" aria-label="Unit"><option value="1">mm</option><option value="10">cm</option><option value="25.4">in</option></select></span>
-      </label>
-      <p class="small">Common sizes</p>
-      <div class="chips" id="known"></div>
+      <div class="seg wide" role="group" aria-label="Set the scale with">
+        <button data-scale="scale">Ruler or line</button><button data-scale="corners">Card or paper</button>
+      </div>
+      <div id="byLine">
+        <p>Drag a line along something you know the length of, then enter that length. Longer lines are more accurate.</p>
+        <label class="big">Length of the line
+          <span class="join"><input id="len" type="text" autocomplete="off" placeholder="e.g. 100"><select id="unit" aria-label="Unit"><option value="1">mm</option><option value="10">cm</option><option value="25.4">in</option></select></span>
+        </label>
+        <p class="small">Common sizes</p>
+        <div class="chips" id="known"></div>
+      </div>
+      <div id="byCorners">
+        <p>Click the four corners of a card or sheet lying next to the tool. This sets the scale and also straightens a photo taken at an angle.</p>
+        <p class="small">On rounded corners, click where the straight edges would meet.</p>
+        <div id="sheet"></div>
+        <div class="row"><button id="straighten" class="primary">Straighten photo</button><button id="redoCorners">Start over</button></div>
+      </div>
       <p id="scaleInfo" class="info"></p>
-      <div class="row"><button id="redoLine">Redraw line</button><button class="primary" data-go="trace">Next: trace</button></div>
+      <div class="row"><button id="redoLine">Redraw line</button><button id="unstraighten" hidden>Back to original photo</button><button class="primary" data-go="trace">Next: trace</button></div>
     </div>
     <div data-panel="trace">
       <h2>Trace the tool</h2>
       <div class="seg wide" role="group" aria-label="Tracing tool">
-        <button data-mode="box">Auto</button><button data-mode="draw">Draw</button><button data-mode="edit">Adjust</button>
+        <button data-mode="lasso">Lasso</button><button data-mode="draw">Draw</button><button data-mode="edit">Points</button><button data-mode="add">Add</button><button data-mode="remove">Remove</button>
       </div>
       <p id="modeHelp"></p>
       <div id="autoOpts">
-        <label>Sensitivity<input id="sens" type="range" min="0" max="1" step="0.02" value="0.5"></label>
-        <label>Ignore shadows<input id="shadow" type="range" min="0" max="1" step="0.02" value="0.3"></label>
-        <button id="auto">Trace whole photo</button>
+        <label>Include less or more<input id="sens" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+        <label>Ignore shadows<input id="shadow" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+        <p class="small">Moving a slider traces the lasso again and replaces changes made since.</p>
       </div>
-      <div class="row"><button id="undo">Undo</button><button id="delPt">Delete point</button><button id="clear">Clear</button></div>
+      <div id="brushOpts">
+        <label>Brush size<input id="brush" type="range" min="4" max="60" step="1" value="16"></label>
+      </div>
+      <p class="small">Scroll to zoom. Hold the space bar to move the photo.</p>
+      <div class="row"><button id="undo">Undo</button><button id="redo">Redo</button><button id="delPt" aria-label="Delete point">Delete</button><button id="clear">Clear</button></div>
       <p id="traceInfo" class="info"></p>
+      <div id="measured">
+        <label class="f"><span>Real length, if you can measure it</span><input id="real" class="n" type="text" autocomplete="off"><span id="realUnit"></span></label>
+        <p class="small">End to end along the longest line. This corrects for the tool being closer to the camera than the ruler.</p>
+      </div>
       <div class="row"><button class="primary" data-go="design">Next: design</button></div>
     </div>
     <div data-panel="design">
@@ -84,7 +105,7 @@
       <div class="export">
         <ul id="warn"></ul>
         <p id="stats" class="info"></p>
-        <button id="stl" class="primary">Download STL</button>
+        <div class="row"><button id="save3mf" class="primary">Download 3MF</button><button id="stl">STL</button></div>
       </div>
     </div>
   </aside>

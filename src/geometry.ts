@@ -250,3 +250,27 @@ export function findCrotch(p: readonly Pt[], minGap: number): number | null {
   // A short notch at the bottom is not a pair of handles.
   return top !== null && top - b.y0 > 0.25 * H ? top : null;
 }
+
+/** Solves a small system of linear equations. */
+export function solve(A: number[][], b: number[]): number[] {
+  const n = b.length, M = A.map((r, i) => [...r, b[i]!]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r]![c]!) > Math.abs(M[p]![c]!)) p = r;
+    [M[c], M[p]] = [M[p]!, M[c]!];
+    const d = M[c]![c]! || 1e-9;
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const q = M[r]![c]! / d;
+      for (let j = c; j <= n; j++) M[r]![j]! -= q * M[c]![j]!;
+    }
+  }
+  return M.map((r, i) => r[n]! / (r[i]! || 1e-9));
+}
+
+/** Greatest distance between any two points: what a ruler held along the tool would read. */
+export function longest(p: readonly Pt[]): number {
+  let d = 0;
+  for (let i = 0; i < p.length; i++) for (let j = i + 1; j < p.length; j++) d = Math.max(d, dist(p[i]!, p[j]!));
+  return d;
+}
